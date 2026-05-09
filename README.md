@@ -50,30 +50,35 @@ deploy.
 
 ## Install / deploy
 
-Two scripts are provided. Both default the install dir to
-`~/.local/share/hyprland/plugins`. Override with `--target=DIR`.
-
 ```sh
-# rebuild + install in one go (recommended):
-./scripts/deploy.sh
-
-# just install whatever is already in build/:
+# rebuild + deploy to repo root (default):
 ./scripts/install.sh
+
+# skip the rebuild, just deploy what is already in build/:
+./scripts/install.sh --no-build
+
+# alternate location (e.g. XDG plugin dir):
+./scripts/install.sh --target=$HOME/.local/share/hyprland/plugins
+
+# overwrite even when the .so is currently mapped (use sparingly):
+./scripts/install.sh --force
 ```
 
-Both scripts implement the safe-deploy pattern described in
-KNOWLEDGE.md P3: they refuse to overwrite a `.so` that is currently
-mapped into a running Hyprland process (would cause SIGBUS). To force
-through during iteration:
+Default target is the **repo root** (so the path stays stable for the
+`plugin = ...` line in `hyprland.conf` and matches what the script
+prints in its "Next steps" output).
+
+`install.sh` implements the safe-deploy pattern described in
+KNOWLEDGE.md P3: it scans `/proc/*/maps` and refuses to overwrite a
+`.so` that is currently mapped into a running Hyprland process
+(otherwise: SIGBUS / crash on next unload). The recommended swap
+sequence is:
 
 ```sh
-./scripts/deploy.sh --force
+hyprctl plugin unload /home/YOU/Projects/hypr-season/libhypr-season.so
+./scripts/install.sh
+hyprctl plugin load   /home/YOU/Projects/hypr-season/libhypr-season.so
 ```
-
-A forced deploy unlinks the old file and writes a new inode at the
-same path. The running session keeps using the old code until the
-next session start; only restarted Hyprland sessions pick up the new
-plugin.
 
 Uninstall:
 
@@ -88,7 +93,7 @@ Uninstall:
 Add to your `hyprland.conf` (full example: `examples/hyprland.conf.snippet`):
 
 ```hyprlang
-plugin = /home/YOU/.local/share/hyprland/plugins/libhypr-season.so
+plugin = /home/YOU/Projects/hypr-season/libhypr-season.so
 
 plugin {
     season {
@@ -187,8 +192,7 @@ hypr-season/
     Log.{hpp,cpp}          NDJSON logger
   scripts/
     build-linux.sh     meson + ninja wrapper
-    install.sh         safe-deploy with live-mapping guard
-    deploy.sh          build + install
+    install.sh         build + safe-deploy with live-mapping guard
     uninstall.sh       remove deployed .so
   examples/
     hyprland.conf.snippet

@@ -1,68 +1,115 @@
 #!/usr/bin/env bash
-# Safe-deploy build/libhypr-season.so to the Hyprland plugin directory.
-# Refuses to overwrite a .so that is currently mapped into a running
-# Hyprland process (would cause SIGBUS). Override with --force.
+# Install / deploy hypr-season Hyprland plugin.
+#
+# Behaviour:
+#   1. Build into build/libhypr-season.so via scripts/build-linux.sh.
+#   2. Detect whether the SAME .so path we are about to overwrite is
+#      currently mapped into a running Hyprland process. If yes: refuse
+#      to copy — overwriting a live-mapped plugin .so makes Hyprland
+#      crash on the next unload (the ELF gets unmapped from underneath
+#      the dlopen handle).
+#   3. If not loaded: copy build/libhypr-season.so -> <target>/libhypr-season.so.
+#   4. Print the exact `hyprctl plugin load` command (the user runs it).
+#
+# Default target: repo root (so the path stays stable for the
+# `plugin = ...` line in hyprland.conf). Override with --target=<dir>.
+#
+# Usage:
+#   scripts/install.sh                 # build + deploy to repo root
+#   scripts/install.sh --target=/opt/hypr-plugins   # alternate location
+#   scripts/install.sh --no-build      # skip rebuild, just deploy
+#   scripts/install.sh --force         # bypass the "is-loaded?" guard
 set -euo pipefail
 
-cd "$(dirname "$0")/.."
+SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" &>/dev/null && pwd)"
+PROJECT_DIR="$(dirname -- "$SCRIPT_DIR")"
+BUILD_DIR="$PROJECT_DIR/build"
 
-TARGET_DIR="${HOME}/.local/share/hyprland/plugins"
+TARGET_DIR="$PROJECT_DIR"
+DO_BUILD=1
 FORCE=0
 
-while [[ $# -gt 0 ]]; do
-  case "$1" in
-    --target=*) TARGET_DIR="${1#*=}" ;;
-    --target)   shift; TARGET_DIR="$1" ;;
-    --force)    FORCE=1 ;;
+for arg in "$@"; do
+  case "$arg" in
+    --target=*)   TARGET_DIR="${arg#--target=}" ;;
+    --no-build)   DO_BUILD=0 ;;
+    --force)      FORCE=1 ;;
     -h|--help)
-      cat <<EOF
-usage: $0 [--target=DIR] [--force]
-  --target=DIR  install dir (default: ${TARGET_DIR})
-  --force       overwrite even when the target is currently dlopen'd
-EOF
+      sed -n '2,/^set -euo/p' "$0" | sed 's/^# \{0,1\}//'
       exit 0
       ;;
-    *) echo "unknown arg: $1" >&2; exit 1 ;;
+    *)
+      echo "ERROR: unknown argument: $arg" >&2
+      exit 2
+      ;;
   esac
-  shift
 done
 
-SRC="$(realpath build/libhypr-season.so 2>/dev/null || true)"
-if [[ -z "${SRC}" || ! -f "${SRC}" ]]; then
-  echo "error: build/libhypr-season.so not found - run scripts/build-linux.sh first." >&2
+TARGET="$TARGET_DIR/libhypr-season.so"
+SRC="$BUILD_DIR/libhypr-season.so"
+
+# ---- 1. build ----
+if [[ "$DO_BUILD" == 1 ]]; then
+  "$SCRIPT_DIR/build-linux.sh"
+fi
+
+if [[ ! -f "$SRC" ]]; then
+  echo "ERROR: $SRC not found. Run without --no-build first." >&2
   exit 1
 fi
 
-TARGET="${TARGET_DIR}/libhypr-season.so"
-mkdir -p "${TARGET_DIR}"
-
-# detect live mapping by scanning /proc/*/maps for the target path.
-LIVE=0
-LIVE_PIDS=""
-if [[ -e "${TARGET}" ]]; then
-  REAL="$(realpath "${TARGET}" 2>/dev/null || true)"
-  for m in /proc/[0-9]*/maps; do
-    [[ -r "${m}" ]] || continue
-    if grep -qsF "${TARGET}" "${m}" 2>/dev/null \
-       || { [[ -n "${REAL}" ]] && grep -qsF "${REAL}" "${m}" 2>/dev/null; }; then
-      LIVE=1
-      LIVE_PIDS="${LIVE_PIDS} $(basename "$(dirname "${m}")")"
+# ---- 2. is-target-loaded guard ----
+loaded_pids=()
+if [[ -e "$TARGET" ]]; then
+  # Resolve to the realpath both sides; /proc/*/maps records the path
+  # that was passed to dlopen. We compare both literal and realpath.
+  target_real="$(readlink -f "$TARGET" 2>/dev/null || echo "$TARGET")"
+  for maps in /proc/[0-9]*/maps; do
+    [[ -r "$maps" ]] || continue
+    if grep -qE "[[:space:]]($TARGET|$target_real)$" "$maps" 2>/dev/null; then
+      pid="${maps#/proc/}"; pid="${pid%/maps}"
+      loaded_pids+=("$pid")
     fi
   done
 fi
 
-if [[ "${LIVE}" -eq 1 && "${FORCE}" -ne 1 ]]; then
-  echo "error: ${TARGET} is currently mapped into PID(s):${LIVE_PIDS}" >&2
-  echo "       run: hyprctl plugin unload ${TARGET}" >&2
-  echo "       or pass --force (will unlink-then-write; running session keeps old code until session restart)" >&2
-  exit 2
+if (( ${#loaded_pids[@]} > 0 )); then
+  echo "Plugin currently mapped into PID(s): ${loaded_pids[*]}"
+  for pid in "${loaded_pids[@]}"; do
+    if [[ -r "/proc/$pid/comm" ]]; then
+      echo "  PID $pid -> $(cat /proc/$pid/comm)"
+    fi
+  done
+  if [[ "$FORCE" == 0 ]]; then
+    cat <<EOF >&2
+
+REFUSING to overwrite a mapped .so — would crash Hyprland on next unload.
+
+Recommended:
+  hyprctl plugin unload $TARGET     # use the FULL PATH, not the name
+  scripts/install.sh                # then re-run
+
+Or override with --force (you accept the risk).
+EOF
+    exit 1
+  fi
+  echo "WARNING: --force given, overwriting anyway."
 fi
 
-# unlink-then-write: kernel keeps the deleted-but-mapped inode alive for
-# the running compositor; the new file gets a fresh inode at the same path.
-rm -f "${TARGET}"
-install -m 0755 "${SRC}" "${TARGET}"
+# ---- 3. copy ----
+mkdir -p "$TARGET_DIR"
+install -m 0755 "$SRC" "$TARGET"
+echo "OK -> $TARGET"
 
-echo "installed: ${TARGET}"
-echo "add to hyprland.conf:"
-echo "  plugin = ${TARGET}"
+# ---- 4. next steps ----
+cat <<EOF
+
+Next steps:
+  hyprctl plugin load $TARGET
+
+If you put 'plugin = $TARGET' into hyprland.conf, a 'hyprctl reload'
+also picks it up. To swap versions later:
+  hyprctl plugin unload $TARGET
+  scripts/install.sh
+  hyprctl plugin load   $TARGET
+EOF
