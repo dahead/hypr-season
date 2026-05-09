@@ -13,6 +13,7 @@
 #include <hyprland/src/plugins/PluginAPI.hpp>
 #include <hyprland/src/render/Renderer.hpp>
 #include <hyprland/src/helpers/memory/Memory.hpp>
+#include <aquamarine/output/Output.hpp>
 
 #include "Log.hpp"
 #include "PassElement.hpp"
@@ -317,10 +318,29 @@ namespace season {
             }
         }
 
-        // schedule damage on tracked windows so animation actually advances.
-        // KNOWLEDGE.md J1: damage carefully. We only damage window boxes
-        // (not full monitor) and only when particles are enabled.
-        if (m_globalEnabled && m_style.enableParticles && g_pHyprRenderer) {
+        // Drive the animation. Two layers:
+        //  1) damageBox on each tracked window - marks the region that
+        //     actually needs repainting next frame.
+        //  2) scheduleFrameForMonitor with AQ_SCHEDULE_ANIMATION_DAMAGE on
+        //     each monitor that hosts a tracked window - tells Hyprland
+        //     "I have an ongoing animation, please keep frames coming".
+        //     Without (2), VFR/damage dedup can throttle frames to a near
+        //     halt when the user is idle, causing visible stutter that
+        //     resumes only on input. KNOWLEDGE.md J1 still applies (don't
+        //     damageMonitor() unconditionally), so we damage WINDOW boxes,
+        //     and only schedule frames on monitors that have tracked work.
+        if (m_globalEnabled && m_style.enableParticles && g_pHyprRenderer && g_pCompositor) {
+            // dedupe monitors so we don't pile up schedule calls on a
+            // monitor that hosts many tracked windows.
+            PHLMONITOR scheduledMons[8] = {};
+            int        scheduledCount   = 0;
+            const auto pushMon = [&](const PHLMONITOR& m) {
+                if (!m) return;
+                for (int i = 0; i < scheduledCount; ++i)
+                    if (scheduledMons[i] == m) return;
+                if (scheduledCount < 8) scheduledMons[scheduledCount++] = m;
+            };
+
             for (auto& tr : m_tracked) {
                 auto win = tr.window.lock();
                 if (!win) continue;
@@ -331,6 +351,13 @@ namespace season {
                     win->m_realSize->value().y,
                 };
                 g_pHyprRenderer->damageBox(b);
+                pushMon(win->m_monitor.lock());
+            }
+
+            for (int i = 0; i < scheduledCount; ++i) {
+                g_pCompositor->scheduleFrameForMonitor(
+                    scheduledMons[i],
+                    Aquamarine::IOutput::AQ_SCHEDULE_ANIMATION_DAMAGE);
             }
         }
     }
