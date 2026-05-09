@@ -1,0 +1,47 @@
+# --------------------------------------------------------------------
+# hypr-season example snippet for hyprland.conf
+# --------------------------------------------------------------------
+
+# 1. Load the plugin (replace path if you used --target= during install)
+plugin = /home/YOU/.local/share/hyprland/plugins/libhypr-season.so
+
+plugin {
+    season {
+        # auto | spring | summer | autumn | winter
+        # auto picks based on current month + hemisphere.
+        mode       = auto
+
+        # north | south
+        hemisphere = north
+
+        # master enable for the visual effects (toggleable via dispatcher)
+        enabled            = true
+
+        enable_border_tint = true
+        enable_particles   = true
+
+        # not yet visually wired but reserved:
+        enable_global_tint     = false
+        affect_floating_only   = false
+        affect_active_only     = false
+
+        # 0.0 .. 1.5
+        intensity        = 0.6
+
+        # 0.0 .. 1.5  (relative target count = density * area / 26000)
+        particle_density = 0.5
+
+        # logical px, 0..16
+        border_width = 2
+    }
+}
+
+# Convenient keybinds for cycling through seasons (great for testing)
+bind = SUPER,        F12, exec, hyprctl dispatch season:next
+bind = SUPER SHIFT,  F12, exec, hyprctl dispatch season:prev
+bind = SUPER ALT,    F12, exec, hyprctl dispatch season:auto
+bind = SUPER CTRL,   F12, exec, hyprctl dispatch season:toggle
+
+# Read current state:
+#   hyprctl season
+#   hyprctl -j season
