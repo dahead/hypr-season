@@ -14,15 +14,15 @@
 #      add `source = ...` to ~/.config/hypr/hyprland.conf if missing.
 #   5. Print the exact `hyprctl plugin load` command (the user runs it).
 #
-# Default target: repo root (so the path stays stable for the
-# `plugin = ...` line in hyprland.conf). Override with --target=<dir>.
+# Default target: ${XDG_DATA_HOME:-$HOME/.local/share}/hyprland/plugins.
+# Override with --target=<dir>.
 #
 # Usage:
-#   scripts/install.sh                       # build + deploy to repo root
+#   scripts/install.sh                       # build + deploy + wire config
 #   scripts/install.sh --target=/opt/hypr-plugins   # alternate location
 #   scripts/install.sh --no-build            # skip rebuild, just deploy
+#   scripts/install.sh --no-config           # skip the config-wiring step
 #   scripts/install.sh --force               # bypass the "is-loaded?" guard
-#   scripts/install.sh --write-config        # also write the plugin config
 #   scripts/install.sh --config-only         # ONLY write config, no build/install
 #   scripts/install.sh --force-config        # overwrite an existing hypr-season.conf
 set -euo pipefail
@@ -31,10 +31,11 @@ SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" &>/dev/null && pwd)"
 PROJECT_DIR="$(dirname -- "$SCRIPT_DIR")"
 BUILD_DIR="$PROJECT_DIR/build"
 
-TARGET_DIR="$PROJECT_DIR"
+XDG_DATA="${XDG_DATA_HOME:-$HOME/.local/share}"
+TARGET_DIR="$XDG_DATA/hyprland/plugins"
 DO_BUILD=1
 DO_INSTALL=1
-WRITE_CONFIG=0
+WRITE_CONFIG=1
 FORCE_CONFIG=0
 FORCE=0
 
@@ -42,8 +43,8 @@ for arg in "$@"; do
   case "$arg" in
     --target=*)     TARGET_DIR="${arg#--target=}" ;;
     --no-build)     DO_BUILD=0 ;;
+    --no-config)    WRITE_CONFIG=0 ;;
     --force)        FORCE=1 ;;
-    --write-config) WRITE_CONFIG=1 ;;
     --force-config) WRITE_CONFIG=1; FORCE_CONFIG=1 ;;
     --config-only)  WRITE_CONFIG=1; DO_BUILD=0; DO_INSTALL=0 ;;
     -h|--help)
@@ -167,11 +168,11 @@ plugin {
     }
 }
 
-# convenience keybinds for cycling/testing
-bind = SUPER,       F12, exec, hyprctl dispatch season:next
-bind = SUPER SHIFT, F12, exec, hyprctl dispatch season:prev
-bind = SUPER ALT,   F12, exec, hyprctl dispatch season:auto
-bind = SUPER CTRL,  F12, exec, hyprctl dispatch season:toggle
+# Suggested keybinds for cycling/testing (uncomment to enable):
+# bind = SUPER,       F12, exec, hyprctl dispatch season:next
+# bind = SUPER SHIFT, F12, exec, hyprctl dispatch season:prev
+# bind = SUPER ALT,   F12, exec, hyprctl dispatch season:auto
+# bind = SUPER CTRL,  F12, exec, hyprctl dispatch season:toggle
 EOF
     echo "config: wrote $PLUGIN_CONF"
   fi
@@ -209,8 +210,9 @@ if [[ "$DO_INSTALL" == 1 ]]; then
 Next steps:
   hyprctl plugin load $TARGET
 
-If you put 'plugin = $TARGET' into hyprland.conf, a 'hyprctl reload'
-also picks it up. To swap versions later:
+The plugin = line lives in $HOME/.config/hypr/hypr-season.conf,
+sourced by hyprland.conf, so 'hyprctl reload' also picks it up.
+To swap versions later:
   hyprctl plugin unload $TARGET
   scripts/install.sh
   hyprctl plugin load   $TARGET
