@@ -62,6 +62,15 @@ deploy.
 
 # overwrite even when the .so is currently mapped (use sparingly):
 ./scripts/install.sh --force
+
+# build + deploy + also write ~/.config/hypr/hypr-season.conf:
+./scripts/install.sh --write-config
+
+# only (re)write the config; skip build + deploy:
+./scripts/install.sh --config-only
+
+# overwrite an existing hypr-season.conf (a timestamped backup is kept):
+./scripts/install.sh --config-only --force-config
 ```
 
 Default target is the **repo root** (so the path stays stable for the
@@ -90,7 +99,15 @@ Uninstall:
 
 ## Configure
 
-Add to your `hyprland.conf` (full example: `examples/hyprland.conf.snippet`):
+The fastest path is `./scripts/install.sh --write-config` once. That:
+
+1. writes `~/.config/hypr/hypr-season.conf` with the `plugin = ...`
+   line + a default `plugin { season { ... } }` block, and
+2. appends `source = ~/.config/hypr/hypr-season.conf` to your
+   `~/.config/hypr/hyprland.conf` (idempotent — only added if absent).
+
+If you'd rather wire it up by hand, add this to your `hyprland.conf`
+(full example: `examples/hyprland.conf.snippet`):
 
 ```hyprlang
 plugin = /home/YOU/Projects/hypr-season/libhypr-season.so

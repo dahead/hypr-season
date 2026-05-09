@@ -9,16 +9,22 @@
 #      crash on the next unload (the ELF gets unmapped from underneath
 #      the dlopen handle).
 #   3. If not loaded: copy build/libhypr-season.so -> <target>/libhypr-season.so.
-#   4. Print the exact `hyprctl plugin load` command (the user runs it).
+#   4. (Optional, --write-config) generate ~/.config/hypr/hypr-season.conf
+#      with the plugin = line + a default plugin{season{...}} block, and
+#      add `source = ...` to ~/.config/hypr/hyprland.conf if missing.
+#   5. Print the exact `hyprctl plugin load` command (the user runs it).
 #
 # Default target: repo root (so the path stays stable for the
 # `plugin = ...` line in hyprland.conf). Override with --target=<dir>.
 #
 # Usage:
-#   scripts/install.sh                 # build + deploy to repo root
+#   scripts/install.sh                       # build + deploy to repo root
 #   scripts/install.sh --target=/opt/hypr-plugins   # alternate location
-#   scripts/install.sh --no-build      # skip rebuild, just deploy
-#   scripts/install.sh --force         # bypass the "is-loaded?" guard
+#   scripts/install.sh --no-build            # skip rebuild, just deploy
+#   scripts/install.sh --force               # bypass the "is-loaded?" guard
+#   scripts/install.sh --write-config        # also write the plugin config
+#   scripts/install.sh --config-only         # ONLY write config, no build/install
+#   scripts/install.sh --force-config        # overwrite an existing hypr-season.conf
 set -euo pipefail
 
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" &>/dev/null && pwd)"
@@ -27,13 +33,19 @@ BUILD_DIR="$PROJECT_DIR/build"
 
 TARGET_DIR="$PROJECT_DIR"
 DO_BUILD=1
+DO_INSTALL=1
+WRITE_CONFIG=0
+FORCE_CONFIG=0
 FORCE=0
 
 for arg in "$@"; do
   case "$arg" in
-    --target=*)   TARGET_DIR="${arg#--target=}" ;;
-    --no-build)   DO_BUILD=0 ;;
-    --force)      FORCE=1 ;;
+    --target=*)     TARGET_DIR="${arg#--target=}" ;;
+    --no-build)     DO_BUILD=0 ;;
+    --force)        FORCE=1 ;;
+    --write-config) WRITE_CONFIG=1 ;;
+    --force-config) WRITE_CONFIG=1; FORCE_CONFIG=1 ;;
+    --config-only)  WRITE_CONFIG=1; DO_BUILD=0; DO_INSTALL=0 ;;
     -h|--help)
       sed -n '2,/^set -euo/p' "$0" | sed 's/^# \{0,1\}//'
       exit 0
@@ -53,35 +65,36 @@ if [[ "$DO_BUILD" == 1 ]]; then
   "$SCRIPT_DIR/build-linux.sh"
 fi
 
-if [[ ! -f "$SRC" ]]; then
-  echo "ERROR: $SRC not found. Run without --no-build first." >&2
-  exit 1
-fi
+if [[ "$DO_INSTALL" == 1 ]]; then
+  if [[ ! -f "$SRC" ]]; then
+    echo "ERROR: $SRC not found. Run without --no-build first." >&2
+    exit 1
+  fi
 
-# ---- 2. is-target-loaded guard ----
-loaded_pids=()
-if [[ -e "$TARGET" ]]; then
-  # Resolve to the realpath both sides; /proc/*/maps records the path
-  # that was passed to dlopen. We compare both literal and realpath.
-  target_real="$(readlink -f "$TARGET" 2>/dev/null || echo "$TARGET")"
-  for maps in /proc/[0-9]*/maps; do
-    [[ -r "$maps" ]] || continue
-    if grep -qE "[[:space:]]($TARGET|$target_real)$" "$maps" 2>/dev/null; then
-      pid="${maps#/proc/}"; pid="${pid%/maps}"
-      loaded_pids+=("$pid")
-    fi
-  done
-fi
+  # ---- 2. is-target-loaded guard ----
+  loaded_pids=()
+  if [[ -e "$TARGET" ]]; then
+    # Resolve to the realpath both sides; /proc/*/maps records the path
+    # that was passed to dlopen. We compare both literal and realpath.
+    target_real="$(readlink -f "$TARGET" 2>/dev/null || echo "$TARGET")"
+    for maps in /proc/[0-9]*/maps; do
+      [[ -r "$maps" ]] || continue
+      if grep -qE "[[:space:]]($TARGET|$target_real)$" "$maps" 2>/dev/null; then
+        pid="${maps#/proc/}"; pid="${pid%/maps}"
+        loaded_pids+=("$pid")
+      fi
+    done
+  fi
 
-if (( ${#loaded_pids[@]} > 0 )); then
-  echo "Plugin currently mapped into PID(s): ${loaded_pids[*]}"
-  for pid in "${loaded_pids[@]}"; do
-    if [[ -r "/proc/$pid/comm" ]]; then
-      echo "  PID $pid -> $(cat /proc/$pid/comm)"
-    fi
-  done
-  if [[ "$FORCE" == 0 ]]; then
-    cat <<EOF >&2
+  if (( ${#loaded_pids[@]} > 0 )); then
+    echo "Plugin currently mapped into PID(s): ${loaded_pids[*]}"
+    for pid in "${loaded_pids[@]}"; do
+      if [[ -r "/proc/$pid/comm" ]]; then
+        echo "  PID $pid -> $(cat /proc/$pid/comm)"
+      fi
+    done
+    if [[ "$FORCE" == 0 ]]; then
+      cat <<EOF >&2
 
 REFUSING to overwrite a mapped .so — would crash Hyprland on next unload.
 
@@ -91,18 +104,107 @@ Recommended:
 
 Or override with --force (you accept the risk).
 EOF
-    exit 1
+      exit 1
+    fi
+    echo "WARNING: --force given, overwriting anyway."
   fi
-  echo "WARNING: --force given, overwriting anyway."
+
+  # ---- 3. copy ----
+  mkdir -p "$TARGET_DIR"
+  install -m 0755 "$SRC" "$TARGET"
+  echo "OK -> $TARGET"
 fi
 
-# ---- 3. copy ----
-mkdir -p "$TARGET_DIR"
-install -m 0755 "$SRC" "$TARGET"
-echo "OK -> $TARGET"
+# ---- 4. write config (optional) ----
+if [[ "$WRITE_CONFIG" == 1 ]]; then
+  HYPR_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/hypr"
+  HYPR_CONF="$HYPR_DIR/hyprland.conf"
+  PLUGIN_CONF="$HYPR_DIR/hypr-season.conf"
 
-# ---- 4. next steps ----
-cat <<EOF
+  mkdir -p "$HYPR_DIR"
+
+  # 4a. write the plugin config file (or skip if it exists)
+  if [[ -f "$PLUGIN_CONF" && "$FORCE_CONFIG" == 0 ]]; then
+    echo "config: keeping existing $PLUGIN_CONF (use --force-config to overwrite)"
+  else
+    if [[ -f "$PLUGIN_CONF" ]]; then
+      backup="$PLUGIN_CONF.bak.$(date +%Y%m%d-%H%M%S)"
+      cp "$PLUGIN_CONF" "$backup"
+      echo "config: backup -> $backup"
+    fi
+    cat > "$PLUGIN_CONF" <<EOF
+# hypr-season config
+# Generated by scripts/install.sh on $(date -Iseconds)
+# Source this from your hyprland.conf:
+#   source = $PLUGIN_CONF
+# Edit freely — rerunning install.sh without --force-config will not
+# overwrite this file.
+
+plugin = $TARGET
+
+plugin {
+    season {
+        # auto | spring | summer | autumn | winter
+        mode       = auto
+        # north | south
+        hemisphere = north
+
+        enabled            = true
+        enable_border_tint = true
+        enable_particles   = true
+
+        # 0.0 .. 1.5
+        intensity        = 0.6
+        # 0.0 .. 1.5  (relative target count = density * area / 26000)
+        particle_density = 0.5
+        # logical px, 0..16
+        border_width     = 2
+
+        # reserved (registered, not yet visualised):
+        enable_global_tint     = false
+        affect_floating_only   = false
+        affect_active_only     = false
+    }
+}
+
+# convenience keybinds for cycling/testing
+bind = SUPER,       F12, exec, hyprctl dispatch season:next
+bind = SUPER SHIFT, F12, exec, hyprctl dispatch season:prev
+bind = SUPER ALT,   F12, exec, hyprctl dispatch season:auto
+bind = SUPER CTRL,  F12, exec, hyprctl dispatch season:toggle
+EOF
+    echo "config: wrote $PLUGIN_CONF"
+  fi
+
+  # 4b. ensure hyprland.conf sources the plugin config (idempotent)
+  if [[ ! -f "$HYPR_CONF" ]]; then
+    echo "config: $HYPR_CONF does not exist; not creating it."
+    echo "        add this line manually:"
+    echo "          source = $PLUGIN_CONF"
+  elif grep -qF "hypr-season.conf" "$HYPR_CONF"; then
+    echo "config: $HYPR_CONF already sources hypr-season.conf"
+  else
+    {
+      printf '\n# hypr-season (auto-added by scripts/install.sh)\n'
+      printf 'source = %s\n' "$PLUGIN_CONF"
+    } >> "$HYPR_CONF"
+    echo "config: appended source line to $HYPR_CONF"
+  fi
+
+  # 4c. warn about possible duplicate plugin = lines elsewhere
+  if [[ -f "$HYPR_CONF" ]]; then
+    dup=$(grep -nE '^[[:space:]]*plugin[[:space:]]*=.*libhypr-season\.so' "$HYPR_CONF" || true)
+    if [[ -n "$dup" ]]; then
+      echo "config: WARNING - $HYPR_CONF still has a direct plugin = line:"
+      echo "$dup" | sed 's/^/  /'
+      echo "        remove it; the source = line above replaces it."
+    fi
+  fi
+fi
+
+# ---- 5. next steps ----
+if [[ "$DO_INSTALL" == 1 ]]; then
+  cat <<EOF
 
 Next steps:
   hyprctl plugin load $TARGET
@@ -113,3 +215,4 @@ also picks it up. To swap versions later:
   scripts/install.sh
   hyprctl plugin load   $TARGET
 EOF
+fi
